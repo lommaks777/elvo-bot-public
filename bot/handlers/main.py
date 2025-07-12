@@ -1,3 +1,5 @@
+import asyncio
+
 from aiogram import Router, types, F, Bot
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart, Command
@@ -8,7 +10,8 @@ from sqlalchemy.orm import sessionmaker
 
 from bot.db.requests import create_user, get_user, delete_user, get_user_perm
 from bot.db.schemas.users import UserAddDB
-from bot.handlers.chat_GPT import write_response_gpt
+from bot.handlers.chat_GPT import write_response_gpt, generate_30_day_plan, client
+from bot.handlers.strategy_storage import save_user_strategy, get_user_strategy, update_user_strategy
 from bot.structures.fsm_groups import CreateUserFSM
 from bot.translations import _
 
@@ -101,6 +104,7 @@ async def gender_user(call: types.CallbackQuery, state: FSMContext, session_make
     await call.message.answer(
         (await _("GREETING", call.message.chat.id, session_maker)).format(data["name"])
     )
+    await asyncio.sleep(2)
     await call.message.answer(
         await _("MSG_QUESTION_CITY", call.message.chat.id, session_maker)
     )
@@ -256,6 +260,7 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     await state.update_data(using_social=using_social)
     data = await state.get_data()
     await state.set_state(CreateUserFSM.finish)
+
     results = [
         call.message.chat.id,
         data.get("name"),
@@ -266,13 +271,7 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         await _(data.get("massage_technique"), call.message.chat.id, session_maker),
         await _(data.get("using_social"), call.message.chat.id, session_maker)
     ]
-    await call.message.edit_text(
-        await _("MSG_QUESTION_SNW", call.message.chat.id, session_maker) + "\n" +
-        await _(using_social, call.message.chat.id, session_maker),
-    )
-    await call.message.answer(
-        (await _("MSG_STRATEGY", call.message.chat.id, session_maker)).format(data.get("name"))
-    )
+
     row = await add_new_user(results)
     new_user: UserAddDB = UserAddDB(
         chat_id=results[0],
@@ -286,6 +285,7 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         row_sheet=row
     )
     await create_user(new_user, session_maker)
+
     user_data = {
         "имя": new_user.username,
         "пол": new_user.gender,
@@ -295,10 +295,34 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         "цифровые навыки": new_user.using_social,
         "соцсети": new_user.using_social
     }
-    await write_response_gpt(
-        call.message,
-        (await _("FIRST_MESSAGE_TO_GPT", call.message.chat.id, session_maker)).format(user_data),
-        session_maker
+    db_user = await get_user(call.message.chat.id, session_maker)
+
+    plan = await generate_30_day_plan(db_user, session_maker)
+    save_user_strategy(call.message.chat.id, plan)
+
+    preview_lines = plan[:7]
+    preview_text = ""
+    for idx, line in enumerate(preview_lines, 1):
+        preview_text += f"{line}\n"
+    if len(plan) > 7:
+        preview_text += "...\nи ещё задания на весь месяц!"
+
+    await call.message.answer(
+        f"✅ Отлично, вот твой персональный план на 30 дней!\n\n"
+        f"Каждый день я пришлю тебе одно задание для развития твоего массажного бизнеса.\n\n"
+        f"Пример первых шагов:\n\n{preview_text}\n\n"
+        f"Будь готов работать и развиваться! 🚀"
+    )
+
+    first_step = plan[0]
+    markup = InlineKeyboardBuilder()
+    markup.row(types.InlineKeyboardButton(text="✅ Сделал", callback_data="strategy_done"))
+    markup.row(types.InlineKeyboardButton(text="❌ Не сделал", callback_data="strategy_fail"))
+    markup.row(types.InlineKeyboardButton(text="🤔 Хочу подсказку", callback_data="strategy_hint"))
+
+    await call.message.answer(
+        f"🔔 Сегодняшнее задание (День 1 из 30):\n\n{first_step}",
+        reply_markup=markup.as_markup()
     )
 
 
@@ -397,3 +421,109 @@ async def message_gpt(message: types.Message, state: FSMContext, session_maker: 
         await message.answer(
             "Выполните команду /start"
         )
+
+
+@router.callback_query(F.data == "strategy_done")
+async def strategy_done(call: types.CallbackQuery, session_maker: sessionmaker):
+    await call.message.delete()
+
+    strat = get_user_strategy(call.message.chat.id)
+    if not strat:
+        await call.answer("План не найден.")
+        return
+
+    strat['history'].append("done")
+    strat['day_number'] += 1
+    update_user_strategy(call.message.chat.id, strat['day_number'], history=strat['history'])
+
+    await call.bot.send_chat_action(call.message.chat.id, "typing")
+    await asyncio.sleep(2)
+
+    await call.message.answer("✅ Отлично! Жду вас завтра для следующего шага.")
+
+
+@router.callback_query(F.data == "strategy_fail")
+async def strategy_fail(call: types.CallbackQuery, session_maker: sessionmaker):
+    await call.message.delete()
+
+    strat = get_user_strategy(call.message.chat.id)
+    if not strat:
+        return
+
+    previous_step = strat['plan'][strat['day_number']]
+
+    await call.bot.send_chat_action(call.message.chat.id, "typing")
+
+    prompt = (
+        f"Это задание не удалось выполнить:\n"
+        f"{previous_step}\n"
+        f"Придумай более простой вариант этого задания для массажиста, коротко и понятно (1-2 предложения)."
+    )
+
+    completion = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.5
+    )
+    easier = completion.choices[0].message.content.strip()
+
+    # Сохраняем упрощённый вариант на следующий день,
+    # но сейчас его не показываем
+    if strat['day_number'] + 1 < len(strat['plan']):
+        strat['plan'][strat['day_number'] + 1] = easier
+
+    strat['history'].append("fail")
+    strat['day_number'] += 1
+    update_user_strategy(
+        call.message.chat.id,
+        day_number=strat['day_number'],
+        plan=strat['plan'],
+        history=strat['history']
+    )
+
+    await asyncio.sleep(2)
+
+    await call.message.answer(
+        "Я учёл твой ответ. На завтра подготовлю более лёгкое задание!"
+    )
+
+
+@router.callback_query(F.data == "strategy_hint")
+async def strategy_hint(call: types.CallbackQuery, session_maker: sessionmaker):
+    await call.message.delete()
+
+    strat = get_user_strategy(call.message.chat.id)
+    if not strat:
+        return
+
+    current_step = strat['plan'][strat['day_number']]
+
+    await call.bot.send_chat_action(call.message.chat.id, "typing")
+
+    prompt = (
+        f"Дай очень короткую (2-3 предложения) полезную подсказку массажисту "
+        f"по выполнению этого задания:\n{current_step}"
+    )
+
+    completion = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.5
+    )
+    hint = completion.choices[0].message.content.strip()
+
+    strat['history'].append("hint")
+    update_user_strategy(call.message.chat.id, history=strat['history'])
+
+    await asyncio.sleep(2)
+
+    markup = InlineKeyboardBuilder()
+    markup.row(types.InlineKeyboardButton(text="✅ Сделал", callback_data="strategy_done"))
+    markup.row(types.InlineKeyboardButton(text="❌ Не сделал", callback_data="strategy_fail"))
+    markup.row(types.InlineKeyboardButton(text="🤔 Хочу подсказку", callback_data="strategy_hint"))
+
+    await call.message.answer(
+        f"Вот твоя короткая подсказка:\n\n{hint}",
+        reply_markup=markup.as_markup()
+    )
+

@@ -14,7 +14,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 config.set_main_option(
-    "sqlalchemy.url", "postgresql+asyncpg://postgres:Qwerty00$@localhost:5432/tgBotAssistent" + "?async_fallback=true"
+    "sqlalchemy.url", "postgresql+asyncpg://postgres:postgres@db:5432/tgbotassistent" + "?async_fallback=true"
 )
 
 target_metadata = BaseModel.metadata

@@ -6,7 +6,6 @@ import pathlib
 from datetime import datetime
 
 from aiogram import Dispatcher, Bot
-from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.types import BotCommand
 from sqlalchemy.engine import URL
 
@@ -46,13 +45,15 @@ async def bot_start(logger: logging.Logger) -> None:
     async_engine = create_async_engine(postgres_url)
     session_maker = get_session_maker(async_engine)
 
-    scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
-    scheduler.add_job(apsched.send_message_cron,
-                      trigger='cron',
-                      hour=int(os.getenv("AUTO_MESSAGE_HOUR")),
-                      # minute=datetime.now().minute + 1,
-                      start_date=datetime.now(),
-                      kwargs={'bot': bot, 'session_maker': session_maker})
+    scheduler = AsyncIOScheduler(timezone="Europe/Warsaw")
+    scheduler.add_job(
+        apsched.send_message_cron,
+        trigger='interval',
+        seconds=int(os.getenv('TIME_BETWEEN_STEPS')),
+        max_instances=1,
+        kwargs={'bot': bot, 'session_maker': session_maker}
+    )
+
     scheduler.start()
 
     await dp.start_polling(bot,

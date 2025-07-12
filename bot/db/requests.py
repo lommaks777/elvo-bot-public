@@ -26,13 +26,7 @@ async def get_user(chat_id, session_maker: sessionmaker) -> User | None:
 
 
 async def get_user_perm(login, session_maker: sessionmaker):
-    async with session_maker() as session:
-        query = select(UsersPermissionOrm).filter_by(login=login)
-        result = await session.execute(query)
-        model = result.scalars().one_or_none()
-        if model is None:
-            return None
-        return UserPermMapper.map_to_domain_entity(model)
+    return True
 
 
 async def delete_user(chat_id, session_maker: sessionmaker):

@@ -1,5 +1,4 @@
 import logging
-from typing import Any
 
 from asyncpg import UniqueViolationError
 from pydantic import BaseModel

@@ -31,7 +31,7 @@ async def gpt4(question: str, chat_id, session_maker: sessionmaker):
     await add_history(chat_id, 'user', question, session_maker)
     user = await get_user(chat_id, session_maker)
     history = ([{"role": "developer", "content": translations['ru']["GPT_INSTRUCTION"].format(
-        user.name,
+        user.username,
         user.gender,
         user.city,
         user.massage_technique,
@@ -95,3 +95,72 @@ async def translate_gpt(lang: str, text: str):
         model="gpt-4o"
     )
     return response.choices[0].message.content
+
+async def gpt4_strategy(message, user, session_maker: sessionmaker):
+    prompt = translations['ru']["FIRST_MESSAGE_TO_GPT"].format(
+        user.username,
+        user.gender,
+        user.city,
+        user.massage_technique,
+        user.where_practicing,
+        user.using_social,
+        user.were_clients,
+    )
+
+    if user.premium < datetime.date(datetime.now()):
+        if user.trial > 0:
+            completion = await client.chat.completions.create(
+                model="gpt-4o",
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.7
+            )
+            return f"_trial версия (осталось {user.trial} дней)_\n" + completion.choices[0].message.content
+        else:
+            return f"Срок действия вашей лицензии истёк!"
+    else:
+        completion = await client.chat.completions.create(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.7
+        )
+        return completion.choices[0].message.content
+
+async def write_strategy_response(message, user, session_maker: sessionmaker):
+    response_text = await gpt4_strategy(message, user, session_maker)
+
+    typing_duration = len(response_text) / typing_speed
+    typing_duration = min(typing_duration, 10)
+
+    await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+    await asyncio.sleep(typing_duration)
+    await message.answer(
+        response_text,
+        parse_mode=ParseMode.MARKDOWN,
+    )
+
+async def generate_30_day_plan(user, session_maker: sessionmaker):
+    prompt = (
+        "Ты профессиональный бизнес-консультант для массажистов. "
+        "Составь персональный 30-дневный план заданий для развития массажного бизнеса. "
+        "Каждое задание должно быть коротким и чётким, по шагам. "
+        "Вот данные анкеты:\n"
+        f"Имя: {user.username}\n"
+        f"Пол: {user.gender}\n"
+        f"Город: {user.city}\n"
+        f"Формат приёма: {user.where_practicing}\n"
+        f"Опыт работы: {user.were_clients}\n"
+        f"Техника: {user.massage_technique}\n"
+        f"Навыки в соцсетях: {user.using_social}\n"
+        "Верни список из 30 пунктов (по одному на каждый день) без лишнего текста."
+    )
+    completion = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.7
+    )
+    text = completion.choices[0].message.content
+    # Разбиваем по строкам
+    plan = [line.strip("-• ").strip() for line in text.strip().split("\n") if line.strip()]
+    # Ограничим до 30
+    return plan[:30]
+
