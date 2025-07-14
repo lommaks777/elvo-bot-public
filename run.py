@@ -45,7 +45,8 @@ async def bot_start(logger: logging.Logger) -> None:
     async_engine = create_async_engine(postgres_url)
     session_maker = get_session_maker(async_engine)
 
-    scheduler = AsyncIOScheduler(timezone="Europe/Warsaw")
+    scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
+
     scheduler.add_job(
         apsched.send_message_cron,
         trigger='cron',
