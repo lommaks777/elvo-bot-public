@@ -49,8 +49,9 @@ async def bot_start(logger: logging.Logger) -> None:
 
     scheduler.add_job(
         apsched.send_message_cron,
-        trigger='interval',
-        seconds=10,
+        trigger='cron',
+        hour=7,
+        minute=0,
         max_instances=1,
         kwargs={'bot': bot, 'session_maker': session_maker}
     )
