@@ -264,7 +264,7 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
     await asyncio.sleep(1)
 
-    # === Сохраняем ЮЗЕРА В БД и Google Sheet ===
+    # === Сохраняем юзера в БД и Google Sheet ===
     data = await state.get_data()
 
     results = [
@@ -293,8 +293,9 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     await create_user(new_user, session_maker)
 
     await call.message.answer("✅ Отлично! Анкета сохранена. Теперь задам несколько дополнительных вопросов для уточнения плана.")
+    await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
 
-    # === Генерируем список доп. вопросов через GPT ===
+    # === GPT запрос для уточняющих вопросов ===
     prompt = (
         "Я хочу составить максимально полезный 30-дневный план развития массажного бизнеса. "
         "Вот анкета пользователя:\n"
@@ -305,7 +306,8 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         f"Были клиенты: {data.get('were_clients')}\n"
         f"Техника: {data.get('massage_technique')}\n"
         f"Навыки в соцсетях: {using_social}\n"
-        "Предложи список из 3-5 уточняющих вопросов (каждый на новой строке), чтобы я задал их пользователю для лучшего плана."
+        "Предложи список из 3-5 уточняющих вопросов для анкеты. Для каждого вопроса укажи 2-4 примера возможных ответов. "
+        "Формат строго:\nВопрос: ...\nВарианты: пример1, пример2, пример3"
     )
 
     completion = await client.chat.completions.create(
@@ -314,18 +316,40 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         temperature=0.5
     )
     text = completion.choices[0].message.content
-    questions = [line.strip("-• ").strip() for line in text.strip().split("\n") if line.strip()]
+
+    # === Парсинг GPT-ответа ===
+    questions = []
+    for block in text.strip().split("\n\n"):
+        lines = block.strip().split("\n")
+        q = ""
+        opts = []
+        for line in lines:
+            if line.lower().startswith("вопрос:"):
+                q = line.split(":", 1)[1].strip()
+            elif line.lower().startswith("варианты:"):
+                opts = [opt.strip() for opt in line.split(":", 1)[1].split(",") if opt.strip()]
+        if q:
+            questions.append({"question": q, "options": opts})
 
     if not questions:
-        await call.message.answer("✅ Все ответы получены. Генерирую план...")
-        await state.set_state(CreateUserFSM.finish)
-        await generate_and_send_plan(call.message, state, session_maker)
+        await call.message.answer("❗️ Ошибка: не удалось сгенерировать уточняющие вопросы. Попробуй позже.")
         return
 
     await state.update_data(extra_questions=questions, extra_answers={})
     await state.set_state(CreateUserFSM.asking_extra)
 
-    await call.message.answer(f"📌 Доп. вопрос 1:\n{questions[0]}")
+    # === Отправляем первый вопрос красиво ===
+    first_data = questions[0]
+    first_q = first_data.get("question", "").strip()
+    first_opts = first_data.get("options", [])
+
+    if first_opts and any(first_opts):
+        opts_text = f"\n(Например: {', '.join(opt.strip() for opt in first_opts if opt)})"
+    else:
+        opts_text = ""
+
+    text_to_send = f"📌 Доп. вопрос 1:\n{first_q}{opts_text}"
+    await call.message.answer(text_to_send)
 
 
 
@@ -502,23 +526,27 @@ async def strategy_hint(call: types.CallbackQuery, session_maker: sessionmaker):
         reply_markup=markup.as_markup()
     )
 
-
 @router.message(CreateUserFSM.asking_extra)
 async def ask_extra_question(message: types.Message, state: FSMContext, session_maker: sessionmaker):
     data = await state.get_data()
     questions = data.get("extra_questions", [])
     answers = data.get("extra_answers", {})
 
-    # Определяем индекс текущего вопроса
     answered_count = len(answers)
     if answered_count >= len(questions):
         await message.answer("❗️ Ошибка: не осталось вопросов.")
         return
 
-    current_question = questions[answered_count]
-    answers[current_question] = message.text
+    # получаем текущий вопрос
+    current_data = questions[answered_count]
+    q_text = current_data.get("question", "").strip()
+    options = current_data.get("options", [])
+
+    # сохраняем ответ
+    answers[q_text] = message.text.strip()
     await state.update_data(extra_answers=answers)
 
+    # считаем сколько уже ответили
     answered_count += 1
 
     if answered_count >= len(questions):
@@ -526,11 +554,18 @@ async def ask_extra_question(message: types.Message, state: FSMContext, session_
         await state.set_state(CreateUserFSM.finish)
         await generate_and_send_plan(message, state, session_maker)
     else:
-        next_question = questions[answered_count]
-        await message.answer(f"📌 Доп. вопрос {answered_count + 1}:\n{next_question}")
+        next_data = questions[answered_count]
+        next_q = next_data.get("question", "").strip()
+        next_opts = next_data.get("options", [])
+
+        if next_opts and any(next_opts):
+            opts_text = f"\n(Например: {', '.join(opt.strip() for opt in next_opts if opt)})"
+        else:
+            opts_text = ""
+
+        text_to_send = f"📌 Доп. вопрос {answered_count + 1}:\n{next_q}{opts_text}"
+        await message.answer(text_to_send)
         await state.set_state(CreateUserFSM.asking_extra)
-
-
 
 
 async def generate_and_send_plan(message, state: FSMContext, session_maker: sessionmaker):
@@ -574,32 +609,6 @@ async def generate_and_send_plan(message, state: FSMContext, session_maker: sess
     if len(plan) > 7:
         preview_text += "\n...\nи ещё задания на весь месяц!"
 
-    results = [
-        message.chat.id,
-        data.get("name"),
-        data.get("gender"),
-        data.get("city"),
-        data.get("where_practicing"),
-        data.get("were_clients"),
-        data.get("massage_technique"),
-        data.get("using_social")
-    ]
-
-    row = await add_new_user(results)
-
-    # Сохраняем в БД
-    new_user = UserAddDB(
-        chat_id=results[0],
-        username=results[1],
-        gender=results[2],
-        city=results[3],
-        where_practicing=results[4],
-        were_clients=results[5],
-        massage_technique=results[6],
-        using_social=results[7],
-        row_sheet=row
-    )
-    await create_user(new_user, session_maker)
 
     await message.answer(
         f"✅ Вот твой персональный план на 30 дней!\n\n{preview_text}"
