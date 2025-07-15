@@ -1,6 +1,7 @@
 import asyncio
 
 from aiogram import Router, types, F, Bot
+from aiogram.enums import ChatAction
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart, Command
 from aiogram.fsm.context import FSMContext
@@ -255,11 +256,16 @@ async def massage_technique_user(call: types.CallbackQuery, state: FSMContext, s
 
 
 @router.callback_query(F.data.startswith("using_social_"), CreateUserFSM.using_social)
-async def using_social_user(call: types.CallbackQuery, state: FSMContext, session_maker: sessionmaker) -> None:
+async def using_social_user(call: types.CallbackQuery, state: FSMContext, session_maker: sessionmaker):
     using_social = call.data[13:]
     await state.update_data(using_social=using_social)
+
+    await call.message.delete()
+    await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
+    await asyncio.sleep(1)
+
+    # === Сохраняем ЮЗЕРА В БД и Google Sheet ===
     data = await state.get_data()
-    await state.set_state(CreateUserFSM.finish)
 
     results = [
         call.message.chat.id,
@@ -269,11 +275,11 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         await _(data.get("where_practicing"), call.message.chat.id, session_maker),
         await _(data.get("were_clients"), call.message.chat.id, session_maker),
         await _(data.get("massage_technique"), call.message.chat.id, session_maker),
-        await _(data.get("using_social"), call.message.chat.id, session_maker)
+        await _(using_social, call.message.chat.id, session_maker)
     ]
 
     row = await add_new_user(results)
-    new_user: UserAddDB = UserAddDB(
+    new_user = UserAddDB(
         chat_id=results[0],
         username=results[1],
         gender=results[2],
@@ -286,44 +292,41 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     )
     await create_user(new_user, session_maker)
 
-    user_data = {
-        "имя": new_user.username,
-        "пол": new_user.gender,
-        "город": new_user.city,
-        "формат приёма": new_user.where_practicing,
-        "техника": new_user.massage_technique,
-        "цифровые навыки": new_user.using_social,
-        "соцсети": new_user.using_social
-    }
-    db_user = await get_user(call.message.chat.id, session_maker)
+    await call.message.answer("✅ Отлично! Анкета сохранена. Теперь задам несколько дополнительных вопросов для уточнения плана.")
 
-    plan = await generate_30_day_plan(db_user, session_maker)
-    save_user_strategy(call.message.chat.id, plan)
-
-    preview_lines = plan[:7]
-    preview_text = ""
-    for idx, line in enumerate(preview_lines, 1):
-        preview_text += f"{line}\n"
-    if len(plan) > 7:
-        preview_text += "...\nи ещё задания на весь месяц!"
-
-    await call.message.answer(
-        f"✅ Отлично, вот твой персональный план на 30 дней!\n\n"
-        f"Каждый день я пришлю тебе одно задание для развития твоего массажного бизнеса.\n\n"
-        f"Пример первых шагов:\n\n{preview_text}\n\n"
-        f"Будь готов работать и развиваться! 🚀"
+    # === Генерируем список доп. вопросов через GPT ===
+    prompt = (
+        "Я хочу составить максимально полезный 30-дневный план развития массажного бизнеса. "
+        "Вот анкета пользователя:\n"
+        f"Имя: {data.get('name')}\n"
+        f"Пол: {data.get('gender')}\n"
+        f"Город: {data.get('city')}\n"
+        f"Где практикует: {data.get('where_practicing')}\n"
+        f"Были клиенты: {data.get('were_clients')}\n"
+        f"Техника: {data.get('massage_technique')}\n"
+        f"Навыки в соцсетях: {using_social}\n"
+        "Предложи список из 3-5 уточняющих вопросов (каждый на новой строке), чтобы я задал их пользователю для лучшего плана."
     )
 
-    first_step = plan[0]
-    markup = InlineKeyboardBuilder()
-    markup.row(types.InlineKeyboardButton(text="✅ Сделал", callback_data="strategy_done"))
-    markup.row(types.InlineKeyboardButton(text="❌ Не сделал", callback_data="strategy_fail"))
-    markup.row(types.InlineKeyboardButton(text="🤔 Хочу подсказку", callback_data="strategy_hint"))
-
-    await call.message.answer(
-        f"🔔 Сегодняшнее задание (День 1 из 30):\n\n{first_step}",
-        reply_markup=markup.as_markup()
+    completion = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.5
     )
+    text = completion.choices[0].message.content
+    questions = [line.strip("-• ").strip() for line in text.strip().split("\n") if line.strip()]
+
+    if not questions:
+        await call.message.answer("✅ Все ответы получены. Генерирую план...")
+        await state.set_state(CreateUserFSM.finish)
+        await generate_and_send_plan(call.message, state, session_maker)
+        return
+
+    await state.update_data(extra_questions=questions, extra_answers={})
+    await state.set_state(CreateUserFSM.asking_extra)
+
+    await call.message.answer(f"📌 Доп. вопрос 1:\n{questions[0]}")
+
 
 
 @router.callback_query(F.data.startswith("okey_DID_"))
@@ -394,34 +397,6 @@ async def did(call: types.CallbackQuery, session_maker: sessionmaker) -> None:
         await _(hint, call.message.chat.id, session_maker),
         session_maker
     )
-
-
-@router.message(CreateUserFSM.finish)
-async def message_gpt(message: types.Message, state: FSMContext, session_maker: sessionmaker) -> None:
-    await write_response_gpt(
-        message,
-        message.text,
-        session_maker
-    )
-    await state.set_state(CreateUserFSM.finish)
-
-
-@router.message(F.text)
-async def message_gpt(message: types.Message, state: FSMContext, session_maker: sessionmaker) -> None:
-    user = await get_user(message.chat.id, session_maker)
-    print('this')
-    if user is not None:
-        await write_response_gpt(
-            message,
-            message.text,
-            session_maker
-        )
-        await state.set_state(CreateUserFSM.finish)
-    else:
-        await message.answer(
-            "Выполните команду /start"
-        )
-
 
 @router.callback_query(F.data == "strategy_done")
 async def strategy_done(call: types.CallbackQuery, session_maker: sessionmaker):
@@ -527,3 +502,105 @@ async def strategy_hint(call: types.CallbackQuery, session_maker: sessionmaker):
         reply_markup=markup.as_markup()
     )
 
+
+@router.message(CreateUserFSM.asking_extra)
+async def ask_extra_question(message: types.Message, state: FSMContext, session_maker: sessionmaker):
+    data = await state.get_data()
+    questions = data.get("extra_questions", [])
+    answers = data.get("extra_answers", {})
+
+    # Определяем индекс текущего вопроса
+    answered_count = len(answers)
+    if answered_count >= len(questions):
+        await message.answer("❗️ Ошибка: не осталось вопросов.")
+        return
+
+    current_question = questions[answered_count]
+    answers[current_question] = message.text
+    await state.update_data(extra_answers=answers)
+
+    answered_count += 1
+
+    if answered_count >= len(questions):
+        await message.answer("✅ Спасибо! Все ответы собраны. Генерирую план...")
+        await state.set_state(CreateUserFSM.finish)
+        await generate_and_send_plan(message, state, session_maker)
+    else:
+        next_question = questions[answered_count]
+        await message.answer(f"📌 Доп. вопрос {answered_count + 1}:\n{next_question}")
+        await state.set_state(CreateUserFSM.asking_extra)
+
+
+
+
+async def generate_and_send_plan(message, state: FSMContext, session_maker: sessionmaker):
+    data = await state.get_data()
+
+    user_text_block = (
+        f"Имя: {data.get('name')}\n"
+        f"Пол: {data.get('gender')}\n"
+        f"Город: {data.get('city')}\n"
+        f"Где практикует: {data.get('where_practicing')}\n"
+        f"Были клиенты: {data.get('were_clients')}\n"
+        f"Техника: {data.get('massage_technique')}\n"
+        f"Навыки в соцсетях: {data.get('using_social')}\n"
+    )
+    extra_answers = data.get("extra_answers", {})
+    for question, answer in extra_answers.items():
+        user_text_block += f"{question}: {answer}\n"
+
+    prompt = (
+        "Ты профессиональный бизнес-консультант для массажистов. "
+        "Составь персональный 30-дневный план заданий для развития массажного бизнеса. "
+        "Каждое задание должно быть коротким и чётким, по шагам. "
+        "Вот данные анкеты и уточнения:\n"
+        f"{user_text_block}\n"
+        "Верни список из 30 пунктов (по одному на каждый день) без лишнего текста."
+    )
+
+    completion = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.7
+    )
+    text = completion.choices[0].message.content
+    plan = [line.strip("-• ").strip() for line in text.strip().split("\n") if line.strip()]
+    plan = plan[:30]
+
+    save_user_strategy(message.chat.id, plan)
+
+    preview_lines = plan[:7]
+    preview_text = "\n".join(preview_lines)
+    if len(plan) > 7:
+        preview_text += "\n...\nи ещё задания на весь месяц!"
+
+    results = [
+        message.chat.id,
+        data.get("name"),
+        data.get("gender"),
+        data.get("city"),
+        data.get("where_practicing"),
+        data.get("were_clients"),
+        data.get("massage_technique"),
+        data.get("using_social")
+    ]
+
+    row = await add_new_user(results)
+
+    # Сохраняем в БД
+    new_user = UserAddDB(
+        chat_id=results[0],
+        username=results[1],
+        gender=results[2],
+        city=results[3],
+        where_practicing=results[4],
+        were_clients=results[5],
+        massage_technique=results[6],
+        using_social=results[7],
+        row_sheet=row
+    )
+    await create_user(new_user, session_maker)
+
+    await message.answer(
+        f"✅ Вот твой персональный план на 30 дней!\n\n{preview_text}"
+    )

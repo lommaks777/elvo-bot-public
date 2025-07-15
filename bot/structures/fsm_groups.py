@@ -10,3 +10,6 @@ class CreateUserFSM(StatesGroup):
     massage_technique = State()
     using_social = State()
     finish = State()
+    extra_questions = State()
+    extra_answers = State()
+    asking_extra = State()
