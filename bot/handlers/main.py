@@ -260,13 +260,13 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     using_social = call.data[13:]
     await state.update_data(using_social=using_social)
 
+    # Remove the prompt message with inline buttons and show typing indicator
     await call.message.delete()
     await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
     await asyncio.sleep(1)
 
-    # === Сохраняем юзера в БД и Google Sheet ===
+    # === Save the user in the DB and Google Sheet ===
     data = await state.get_data()
-
     results = [
         call.message.chat.id,
         data.get("name"),
@@ -277,7 +277,6 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         await _(data.get("massage_technique"), call.message.chat.id, session_maker),
         await _(using_social, call.message.chat.id, session_maker)
     ]
-
     row = await add_new_user(results)
     new_user = UserAddDB(
         chat_id=results[0],
@@ -292,10 +291,11 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     )
     await create_user(new_user, session_maker)
 
+    # Acknowledge saved questionnaire and indicate follow-up questions
     await call.message.answer("✅ Отлично! Анкета сохранена. Теперь задам несколько дополнительных вопросов для уточнения плана.")
     await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
 
-    # === GPT запрос для уточняющих вопросов ===
+    # === GPT prompt for clarifying questions ===
     prompt = (
         "Я хочу составить максимально полезный 30-дневный план развития массажного бизнеса. "
         "Вот анкета пользователя:\n"
@@ -306,10 +306,16 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         f"Были клиенты: {data.get('were_clients')}\n"
         f"Техника: {data.get('massage_technique')}\n"
         f"Навыки в соцсетях: {using_social}\n"
-        "Предложи список из 3-5 уточняющих вопросов для анкеты. Для каждого вопроса укажи 2-4 примера возможных ответов. "
-        "Формат строго:\nВопрос: ...\nВарианты: пример1, пример2, пример3"
+        "Предложи список уточняющих вопросов для анкеты, чтобы на основе ответов можно было построить хорошую 30-дневную стратегию развития. "
+        "Каждый вопрос сформулируй подробно (3-5 предложений), охватывая разные аспекты деятельности. "
+        "Для каждого вопроса приведи 2-4 примера открытых ответов, каждый пример ответа сформулирован одним предложением. "
+        "Каждый новый вопрос начинай со слова \"Вопрос:\" на новой строке и отделяй разные вопросы пустой строкой. "
+        "Формат ответа строго:\n"
+        "Вопрос: ...\n"
+        "Варианты: пример1, пример2, пример3"
     )
 
+    # Get completion from GPT
     completion = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}],
@@ -317,38 +323,56 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     )
     text = completion.choices[0].message.content
 
-    # === Парсинг GPT-ответа ===
+    # === Parse GPT response ===
     questions = []
-    for block in text.strip().split("\n\n"):
+    blocks = text.strip().split("\n\n")
+    for block in blocks:
         lines = block.strip().split("\n")
         q = ""
         opts = []
+        parsing_opts = False
         for line in lines:
             if line.lower().startswith("вопрос:"):
                 q = line.split(":", 1)[1].strip()
+                parsing_opts = False
             elif line.lower().startswith("варианты:"):
-                opts = [opt.strip() for opt in line.split(":", 1)[1].split(",") if opt.strip()]
+                opts_text = line.split(":", 1)[1].strip()
+                if opts_text:
+                    opts = [opt.strip("•- ").strip() for opt in opts_text.split(",") if opt.strip()]
+                parsing_opts = True if not opts else False
+            elif parsing_opts:
+                if line.strip().startswith(("•", "-", "*")):
+                    opts.append(line.strip("•-* ").strip())
+                elif line.strip():
+                    opts.append(line.strip())
         if q:
             questions.append({"question": q, "options": opts})
 
+    # If parsing failed or no questions were generated
     if not questions:
         await call.message.answer("❗️ Ошибка: не удалось сгенерировать уточняющие вопросы. Попробуй позже.")
         return
 
+    # Store the questions and prepare to ask them one by one
     await state.update_data(extra_questions=questions, extra_answers={})
     await state.set_state(CreateUserFSM.asking_extra)
 
-    # === Отправляем первый вопрос красиво ===
+    # === Send the first question with nice formatting ===
     first_data = questions[0]
     first_q = first_data.get("question", "").strip()
     first_opts = first_data.get("options", [])
 
+    # Format example answers as bullet points (if any examples provided)
     if first_opts and any(first_opts):
-        opts_text = f"\n(Например: {', '.join(opt.strip() for opt in first_opts if opt)})"
+        examples_text = "Например:\n" + "\n".join([f"• {opt}" for opt in first_opts if opt])
     else:
-        opts_text = ""
+        examples_text = ""
 
-    text_to_send = f"📌 Доп. вопрос 1:\n{first_q}{opts_text}"
+    # Construct the message text for the first question
+    text_to_send = f"📌 Доп. вопрос 1:\n{first_q}"
+    if examples_text:
+        text_to_send += "\n\n" + examples_text
+
     await call.message.answer(text_to_send)
 
 
@@ -526,6 +550,7 @@ async def strategy_hint(call: types.CallbackQuery, session_maker: sessionmaker):
         reply_markup=markup.as_markup()
     )
 
+
 @router.message(CreateUserFSM.asking_extra)
 async def ask_extra_question(message: types.Message, state: FSMContext, session_maker: sessionmaker):
     data = await state.get_data()
@@ -533,37 +558,42 @@ async def ask_extra_question(message: types.Message, state: FSMContext, session_
     answers = data.get("extra_answers", {})
 
     answered_count = len(answers)
+
+    # Проверяем, остались ли еще вопросы
     if answered_count >= len(questions):
-        await message.answer("❗️ Ошибка: не осталось вопросов.")
+        await message.answer("❗️ Ошибка: вопросы закончились.")
         return
 
-    # получаем текущий вопрос
+    # Берём текущий вопрос и сохраняем ответ пользователя
     current_data = questions[answered_count]
-    q_text = current_data.get("question", "").strip()
-    options = current_data.get("options", [])
-
-    # сохраняем ответ
-    answers[q_text] = message.text.strip()
+    current_question = current_data.get("question", "").strip()
+    answers[current_question] = message.text.strip()
     await state.update_data(extra_answers=answers)
 
-    # считаем сколько уже ответили
     answered_count += 1
 
+    # Если вопросов больше нет — переходим к генерации плана
     if answered_count >= len(questions):
         await message.answer("✅ Спасибо! Все ответы собраны. Генерирую план...")
         await state.set_state(CreateUserFSM.finish)
         await generate_and_send_plan(message, state, session_maker)
     else:
+        # Берём следующий вопрос с примерами ответов
         next_data = questions[answered_count]
         next_q = next_data.get("question", "").strip()
         next_opts = next_data.get("options", [])
 
+        # Форматируем примеры ответов
         if next_opts and any(next_opts):
-            opts_text = f"\n(Например: {', '.join(opt.strip() for opt in next_opts if opt)})"
+            examples_text = "Например:\n" + "\n".join([f"• {opt}" for opt in next_opts if opt])
         else:
-            opts_text = ""
+            examples_text = ""
 
-        text_to_send = f"📌 Доп. вопрос {answered_count + 1}:\n{next_q}{opts_text}"
+        # Формируем итоговый текст сообщения
+        text_to_send = f"📌 Доп. вопрос {answered_count + 1}:\n{next_q}"
+        if examples_text:
+            text_to_send += "\n\n" + examples_text
+
         await message.answer(text_to_send)
         await state.set_state(CreateUserFSM.asking_extra)
 
