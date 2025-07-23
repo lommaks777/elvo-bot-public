@@ -6,17 +6,15 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-
 from sqlalchemy.orm import sessionmaker
 
 from bot.db.requests import create_user, get_user, delete_user, get_user_perm
 from bot.db.schemas.users import UserAddDB
-from bot.handlers.chat_GPT import write_response_gpt, generate_30_day_plan, client
+from bot.handlers.chat_GPT import client
+from bot.handlers.google_sheet_api import add_new_user, delete_user_from_sheet
 from bot.handlers.strategy_storage import save_user_strategy, get_user_strategy, update_user_strategy
 from bot.structures.fsm_groups import CreateUserFSM
 from bot.translations import _
-
-from bot.handlers.google_sheet_api import add_new_user, delete_user_from_sheet
 
 router = Router()
 
@@ -260,12 +258,10 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     using_social = call.data[13:]
     await state.update_data(using_social=using_social)
 
-    # Remove the prompt message with inline buttons and show typing indicator
     await call.message.delete()
     await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
     await asyncio.sleep(1)
 
-    # === Save the user in the DB and Google Sheet ===
     data = await state.get_data()
     results = [
         call.message.chat.id,
@@ -291,160 +287,80 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     )
     await create_user(new_user, session_maker)
 
-    # Acknowledge saved questionnaire and indicate follow-up questions
-    await call.message.answer("✅ Отлично! Анкета сохранена. Теперь задам несколько дополнительных вопросов для уточнения плана.")
+    await call.message.answer(
+        "✅ Анкета соханена. Теперь вместе сформируем стратегию продвижения за 5 ходов."
+    )
     await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
+    await asyncio.sleep(1)
 
-    # === GPT prompt for clarifying questions ===
+    await state.update_data(strategy_step=0, strategy_answers={})
+    await state.set_state(CreateUserFSM.strategy_question)
+    await ask_next_strategy_question(call.message, state, session_maker)
+
+
+STRATEGY_STEPS = [
+    "Боль клиента",
+    "Целевая аудитория",
+    "Канал трафика",
+    "Конвертер",
+    "Продукт"
+]
+
+
+async def ask_next_strategy_question(message: types.Message, state: FSMContext, session_maker: sessionmaker):
+    data = await state.get_data()
+    step = data.get("strategy_step", 0)
+    answers = data.get("strategy_answers", {})
+
+    if step >= len(STRATEGY_STEPS):
+        await message.answer("Составляю стратегию...")
+        await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+        await state.set_state(CreateUserFSM.finish)
+        await generate_and_send_plan(message, state)
+        return
+
+    current_block = STRATEGY_STEPS[step]
+
     prompt = (
-        "Я хочу составить максимально полезный 30-дневный план развития массажного бизнеса. "
-        "Вот анкета пользователя:\n"
-        f"Имя: {data.get('name')}\n"
-        f"Пол: {data.get('gender')}\n"
-        f"Город: {data.get('city')}\n"
-        f"Где практикует: {data.get('where_practicing')}\n"
-        f"Были клиенты: {data.get('were_clients')}\n"
-        f"Техника: {data.get('massage_technique')}\n"
-        f"Навыки в соцсетях: {using_social}\n"
-        "Предложи список уточняющих вопросов для анкеты, чтобы на основе ответов можно было построить хорошую 30-дневную стратегию развития. "
-        "Каждый вопрос сформулируй подробно (3-5 предложений), охватывая разные аспекты деятельности. "
-        "Для каждого вопроса приведи 2-4 примера открытых ответов, каждый пример ответа сформулирован одним предложением. "
-        "Каждый новый вопрос начинай со слова \"Вопрос:\" на новой строке и отделяй разные вопросы пустой строкой. "
-        "Формат ответа строго:\n"
-        "Вопрос: ...\n"
-        "Варианты: пример1, пример2, пример3"
+            f"Ты — Telegram-ассистент по продвижению массажиста.\n"
+            "Пользователь прошёл анкету и ответил на следующие вопросы:\n\n"
+            f"- Имя: {data.get('name')}\n"
+            f"- Пол: {data.get('gender')}\n"
+            f"- Город: {data.get('city')}\n"
+            f"- Техника массажа: {data.get('massage_technique')}\n"
+            f"- Где принимает клиентов: {data.get('where_practicing')}\n"
+            f"- Цифровые навыки: {data.get('using_social')}\n"
+            f"- Хочет ли развивать соцсети: {data.get('using_social')}\n"
+            f"- Есть ли клиенты: {data.get('were_clients')}\n\n"
+            f"Он уже ответил на такие пункты стратегии:\n" +
+            "\n".join([f"- {k}: {v}" for k, v in answers.items()]) + "\n\n"
+             f"🎯 Сейчас мы на шаге: {current_block}\n\n"
+             "Сформулируй следующее сообщение для пользователя в виде дружелюбного Telegram-сообщения.\n\n"
+             "Формат строго: текст с HTML-тегами, <b>только теми, которые поддерживает Telegram</b>: <b>, <i>, <u>, <s>, <a href=''>, <pre>.\n"
+             "Не используй <br>, <li>, <ul> <code> и другие unsupported теги.\n\n"
+             "Требования к содержанию:\n"
+             "Не пиши приветствия, но можешь использовать имя"
+             "2. Объясни зачем нужен текущий шаг\n"
+             "3. Задай вопрос\n"
+             "4. Приведи 4–6 примеров в виде нумерованного списка (например, <b>1.</b> ...)\n"
+             "5. В конце — уточни, какой вариант ближе, или предложи ввести свой\n\n"
+             "Стиль — простой, уважительный, как в диалоге"
+
     )
 
-    # Get completion from GPT
+    await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+
     completion = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}],
         temperature=0.5
     )
-    text = completion.choices[0].message.content
 
-    # === Parse GPT response ===
-    questions = []
-    blocks = text.strip().split("\n\n")
-    for block in blocks:
-        lines = block.strip().split("\n")
-        q = ""
-        opts = []
-        parsing_opts = False
-        for line in lines:
-            if line.lower().startswith("вопрос:"):
-                q = line.split(":", 1)[1].strip()
-                parsing_opts = False
-            elif line.lower().startswith("варианты:"):
-                opts_text = line.split(":", 1)[1].strip()
-                if opts_text:
-                    opts = [opt.strip("•- ").strip() for opt in opts_text.split(",") if opt.strip()]
-                parsing_opts = True if not opts else False
-            elif parsing_opts:
-                if line.strip().startswith(("•", "-", "*")):
-                    opts.append(line.strip("•-* ").strip())
-                elif line.strip():
-                    opts.append(line.strip())
-        if q:
-            questions.append({"question": q, "options": opts})
+    text = completion.choices[0].message.content.strip()
+    await state.update_data(current_question=text, current_options=[])
 
-    # If parsing failed or no questions were generated
-    if not questions:
-        await call.message.answer("❗️ Ошибка: не удалось сгенерировать уточняющие вопросы. Попробуй позже.")
-        return
-
-    # Store the questions and prepare to ask them one by one
-    await state.update_data(extra_questions=questions, extra_answers={})
-    await state.set_state(CreateUserFSM.asking_extra)
-
-    # === Send the first question with nice formatting ===
-    first_data = questions[0]
-    first_q = first_data.get("question", "").strip()
-    first_opts = first_data.get("options", [])
-
-    # Format example answers as bullet points (if any examples provided)
-    if first_opts and any(first_opts):
-        examples_text = "Например:\n" + "\n".join([f"• {opt}" for opt in first_opts if opt])
-    else:
-        examples_text = ""
-
-    # Construct the message text for the first question
-    text_to_send = f"📌 Доп. вопрос 1:\n{first_q}"
-    if examples_text:
-        text_to_send += "\n\n" + examples_text
-
-    await call.message.answer(text_to_send)
-
-
-
-@router.callback_query(F.data.startswith("okey_DID_"))
-async def did(call: types.CallbackQuery, session_maker: sessionmaker) -> None:
-    DID = call.data[5:]
-    await call.message.edit_text(
-        await _("MSG_QUESTION_HINT", call.message.chat.id, session_maker) + "\n" +
-        await _(DID, call.message.chat.id, session_maker)
-    )
-    msg = ""
-    if DID == "DID_WOMEN" or "DID_MAN":
-        msg = " Дай новое задание"
-    await write_response_gpt(
-        call.message,
-        ((await _(DID, call.message.chat.id, session_maker)) + msg),
-        session_maker
-    )
-
-
-@router.callback_query(F.data.startswith("hint_DID_NOT"))
-async def did(call: types.CallbackQuery, session_maker: sessionmaker) -> None:
-    hint = call.data[5:]
-    await call.message.edit_text(
-        await _("MSG_QUESTION_HINT", call.message.chat.id, session_maker) + "\n" +
-        await _(hint, call.message.chat.id, session_maker)
-    )
-    await write_response_gpt(
-        call.message,
-        await _(hint, call.message.chat.id, session_maker),
-        session_maker
-    )
-
-
-@router.callback_query(F.data.startswith("hint_WANT_HINT"))
-async def did(call: types.CallbackQuery, session_maker: sessionmaker) -> None:
-    hint = call.data[5:]
-    await call.message.edit_text(
-        await _("MSG_QUESTION_HINT", call.message.chat.id, session_maker) + "\n" +
-        await _(hint, call.message.chat.id, session_maker)
-    )
-    # hint_markup = InlineKeyboardBuilder()
-    # hint_markup.row(
-    #     types.InlineKeyboardButton(
-    #         text=await _("SCARY_SUGGEST", call.message.chat.id, session_maker),
-    #         callback_data="problem_SCARY_SUGGEST"
-    #     )
-    # )
-    # hint_markup.row(
-    #     types.InlineKeyboardButton(
-    #         text=await _("I_DO_NOT_WRITE", call.message.chat.id, session_maker),
-    #         callback_data="problem_I_DO_NOT_WRITE"
-    #     )
-    # )
-    # hint_markup.row(
-    #     types.InlineKeyboardButton(
-    #         text=await _("WANT_HINT", call.message.chat.id, session_maker),
-    #         callback_data="problem_WANT_HINT"
-    #     )
-    # )
-    # hint_markup.row(
-    #     types.InlineKeyboardButton(
-    #         text=await _("OTHER", call.message.chat.id, session_maker),
-    #         callback_data="OTHER"
-    #     )
-    # )
-    await write_response_gpt(
-        call.message,
-        await _(hint, call.message.chat.id, session_maker),
-        session_maker
-    )
+    await asyncio.sleep(1)
+    await message.answer(text, parse_mode="HTML")
 
 @router.callback_query(F.data == "strategy_done")
 async def strategy_done(call: types.CallbackQuery, session_maker: sessionmaker):
@@ -490,8 +406,6 @@ async def strategy_fail(call: types.CallbackQuery, session_maker: sessionmaker):
     )
     easier = completion.choices[0].message.content.strip()
 
-    # Сохраняем упрощённый вариант на следующий день,
-    # но сейчас его не показываем
     if strat['day_number'] + 1 < len(strat['plan']):
         strat['plan'][strat['day_number'] + 1] = easier
 
@@ -559,7 +473,6 @@ async def ask_extra_question(message: types.Message, state: FSMContext, session_
 
     answered_count = len(answers)
 
-    # Проверяем, остались ли еще вопросы
     if answered_count >= len(questions):
         await message.answer("❗️ Ошибка: вопросы закончились.")
         return
@@ -572,11 +485,10 @@ async def ask_extra_question(message: types.Message, state: FSMContext, session_
 
     answered_count += 1
 
-    # Если вопросов больше нет — переходим к генерации плана
     if answered_count >= len(questions):
         await message.answer("✅ Спасибо! Все ответы собраны. Генерирую план...")
         await state.set_state(CreateUserFSM.finish)
-        await generate_and_send_plan(message, state, session_maker)
+        await generate_and_send_plan(message, state)
     else:
         # Берём следующий вопрос с примерами ответов
         next_data = questions[answered_count]
@@ -598,7 +510,8 @@ async def ask_extra_question(message: types.Message, state: FSMContext, session_
         await state.set_state(CreateUserFSM.asking_extra)
 
 
-async def generate_and_send_plan(message, state: FSMContext, session_maker: sessionmaker):
+async def generate_and_send_plan(message, state: FSMContext):
+    print("[DEBUG] Запуск генерации плана")
     data = await state.get_data()
 
     user_text_block = (
@@ -606,40 +519,110 @@ async def generate_and_send_plan(message, state: FSMContext, session_maker: sess
         f"Пол: {data.get('gender')}\n"
         f"Город: {data.get('city')}\n"
         f"Где практикует: {data.get('where_practicing')}\n"
-        f"Были клиенты: {data.get('were_clients')}\n"
-        f"Техника: {data.get('massage_technique')}\n"
+        f"Были ли клиенты: {data.get('were_clients')}\n"
+        f"Техника массажа: {data.get('massage_technique')}\n"
         f"Навыки в соцсетях: {data.get('using_social')}\n"
     )
-    extra_answers = data.get("extra_answers", {})
-    for question, answer in extra_answers.items():
-        user_text_block += f"{question}: {answer}\n"
 
+    extra_answers = data.get("extra_answers", {})
+    if extra_answers:
+        user_text_block += "\nДополнительные ответы пользователя:\n"
+        for question, answer in extra_answers.items():
+            user_text_block += f"- {question}: {answer}\n"
+
+    # Ответы на стратегические вопросы
+    strategy_answers = data.get("strategy_answers", {})
+    if strategy_answers:
+        user_text_block += "\nОтветы на стратегические вопросы:\n"
+        for block, answer in strategy_answers.items():
+            user_text_block += f"- {block}: {answer}\n"
+
+    # Промт
     prompt = (
-        "Ты профессиональный бизнес-консультант для массажистов. "
-        "Составь персональный 30-дневный план заданий для развития массажного бизнеса. "
-        "Каждое задание должно быть коротким и чётким, по шагам. "
-        "Вот данные анкеты и уточнения:\n"
-        f"{user_text_block}\n"
-        "Верни список из 30 пунктов (по одному на каждый день) без лишнего текста."
+        "Ты — профессиональный бизнес-консультант для массажистов.\n"
+        "На основе всех данных пользователя (анкета, дополнительные вопросы и стратегические ответы), "
+        "составь персональную стратегию продвижения на 30 дней.\n"
+        "Каждое задание должно быть конкретным, понятным и применимым, без вводных и заключительных слов.\n\n"
+        f"Вот все данные:\n{user_text_block}\n\n"
+        "Верни список из 30 заданий — одно на каждый день. Только список, без лишнего текста."
     )
 
+    # Запрос к GPT
     completion = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}],
         temperature=0.7
     )
+
+    # Парсинг результата
     text = completion.choices[0].message.content
     plan = [line.strip("-• ").strip() for line in text.strip().split("\n") if line.strip()]
     plan = plan[:30]
 
     save_user_strategy(message.chat.id, plan)
 
+    # Превью
     preview_lines = plan[:7]
     preview_text = "\n".join(preview_lines)
     if len(plan) > 7:
         preview_text += "\n...\nи ещё задания на весь месяц!"
 
-
     await message.answer(
         f"✅ Вот твой персональный план на 30 дней!\n\n{preview_text}"
     )
+
+@router.message(CreateUserFSM.strategy_question)
+async def handle_strategy_answer(message: types.Message, state: FSMContext, session_maker: sessionmaker):
+    user_answer = message.text.strip()
+    data = await state.get_data()
+
+    step = data.get("strategy_step", 0)
+    answers = data.get("strategy_answers", {})
+    current_block = STRATEGY_STEPS[step]
+    current_question = data.get("current_question", "")
+
+    prompt = (
+        "Ты — Telegram-ассистент по продвижению массажиста. "
+        "Твоя задача — проанализировать ответ пользователя на текущий стратегический вопрос и выдать один из двух вариантов:\n\n"
+        "📌 Контекст:\n"
+        f"Вопрос: {current_question}\n"
+        f"Ответ пользователя: {user_answer}\n\n"
+        "🔎 Правила оценки:\n"
+        "1. Если ответ адекватный, конкретный, даже если он в форме вопроса — напиши:\n"
+        "VALID: (короткий, дружелюбный фидбэк в стиле мессенджера, без приветствия и без вопросов. Заверши фразой <i>Переходим дальше…</i>)\n\n"
+        "2. Если ответ не по теме — напиши:\n"
+        "INVALID: (вежливое уточнение в стиле живого общения, с примерами и переформулировкой вопроса)\n\n"
+        "⚠️ Если пользователь задал встречный вопрос (например, «А что бы ты посоветовал?»), обязательно ответь на него содержательно, как в обычной переписке, и верни INVALID."
+    )
+
+    await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+
+    completion = await client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.5
+    )
+
+    text = completion.choices[0].message.content.strip()
+
+    if text.startswith("INVALID:"):
+        feedback = text.replace("INVALID:", "").strip()
+        examples = data.get("current_options", [])
+        example_block = "\n".join([f"• {x}" for x in examples]) if examples else ""
+        await message.answer(feedback)
+        await asyncio.sleep(1)
+        await message.answer(f"Давай еще раз:\n{current_question}\n\n{example_block}", parse_mode="HTML")
+        return
+
+    feedback = text.replace("VALID:", "").strip()
+    answers[current_block] = user_answer
+    await state.update_data(strategy_answers=answers)
+    await state.update_data(strategy_step=step + 1)
+
+    await message.answer(feedback, parse_mode="HTML")
+    await ask_next_strategy_question(message, state, session_maker)
+
+
+@router.message(F.text)
+async def unknown_command(message: types.Message):
+    await message.answer("Неизвестная команда, используйте /start")

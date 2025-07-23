@@ -13,3 +13,5 @@ class CreateUserFSM(StatesGroup):
     extra_questions = State()
     extra_answers = State()
     asking_extra = State()
+    strategy_question = State()
+    strategy_answers = State()
