@@ -303,7 +303,7 @@ STRATEGY_STEPS = [
     "Целевая аудитория",
     "Канал трафика",
     "Конвертер",
-    "Продукт"
+    "Уникальное торговое предложение"
 ]
 
 
@@ -330,7 +330,7 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
             f"- Техника массажа: {data.get('massage_technique')}\n"
             f"- Где принимает клиентов: {data.get('where_practicing')}\n"
             f"- Цифровые навыки: {data.get('using_social')}\n"
-            f"- Хочет ли развивать соцсети: {data.get('using_social')}\n"
+            f"- Хочет ли развивать соцсети: {data.get('using_social')}, если написано 'Лучще без них, то не предлагать в стратегии соцсети вообще'\n"
             f"- Есть ли клиенты: {data.get('were_clients')}\n\n"
             f"Он уже ответил на такие пункты стратегии:\n" +
             "\n".join([f"- {k}: {v}" for k, v in answers.items()]) + "\n\n"
@@ -544,6 +544,9 @@ async def generate_and_send_plan(message, state: FSMContext):
         "составь персональную стратегию продвижения на 30 дней.\n"
         "Каждое задание должно быть конкретным, понятным и применимым, без вводных и заключительных слов.\n\n"
         f"Вот все данные:\n{user_text_block}\n\n"
+        f"Если юзер попросил без соцсетей, то не предлагать в стратегии соцсети вообще.\n"
+        f"Задания должны быть понятными, но не больше 3 предложений"
+        f"Задания должны занимать не более 20 минут в день"
         "Верни список из 30 заданий — одно на каждый день. Только список, без лишнего текста."
     )
 
@@ -569,6 +572,18 @@ async def generate_and_send_plan(message, state: FSMContext):
 
     await message.answer(
         f"✅ Вот твой персональный план на 30 дней!\n\n{preview_text}"
+    )
+    strat = get_user_strategy(message.chat.id)
+    first_day_task = strat['plan'][0]
+
+    markup = InlineKeyboardBuilder()
+    markup.row(types.InlineKeyboardButton(text="✅ Сделал", callback_data="strategy_done"))
+    markup.row(types.InlineKeyboardButton(text="❌ Не сделал", callback_data="strategy_fail"))
+    markup.row(types.InlineKeyboardButton(text="🤔 Хочу подсказку", callback_data="strategy_hint"))
+
+    await message.answer(
+        f"📌 Задание на сегодня:\n\n{first_day_task}",
+        reply_markup=markup.as_markup()
     )
 
 @router.message(CreateUserFSM.strategy_question)
@@ -624,5 +639,77 @@ async def handle_strategy_answer(message: types.Message, state: FSMContext, sess
 
 
 @router.message(F.text)
-async def unknown_command(message: types.Message):
-    await message.answer("Неизвестная команда, используйте /start")
+async def gpt_direct_chat(message: types.Message, state: FSMContext, session_maker: sessionmaker):
+    user_text = message.text.strip()
+
+    user = await get_user(message.chat.id, session_maker)
+    if not user:
+        await message.answer("⚠️ Пожалуйста, сначала пройдите анкету — используйте /start")
+        return
+
+    strat = get_user_strategy(message.chat.id)
+    state_data = await state.get_data()
+
+    # Блок анкеты
+    user_block = (
+        f"Имя: {user.username}\n"
+        f"Пол: {user.gender}\n"
+        f"Город: {user.city}\n"
+        f"Где принимает клиентов: {user.where_practicing}\n"
+        f"Есть ли клиенты: {user.were_clients}\n"
+        f"Техника массажа: {user.massage_technique}\n"
+        f"Навыки в соцсетях: {user.using_social}\n"
+    )
+
+    # Доп. ответы
+    extra_block = ""
+    if "extra_answers" in state_data:
+        extra_block += "\nДополнительные ответы пользователя:\n"
+        for q, a in state_data["extra_answers"].items():
+            extra_block += f"- {q}: {a}\n"
+
+    # Ответы на стратегические вопросы
+    strat_block = ""
+    if "strategy_answers" in state_data:
+        strat_block += "\nОтветы на стратегические вопросы:\n"
+        for k, v in state_data["strategy_answers"].items():
+            strat_block += f"- {k}: {v}\n"
+
+    # Активное задание
+    active_task = ""
+    if strat:
+        day = strat.get("day_number", 0)
+        plan = strat.get("plan", [])
+        if day < len(plan):
+            active_task = f"\nТекущее задание:\n{plan[day]}"
+
+    prompt = (
+            "Ты — умный и дружелюбный Telegram-ассистент, помогающий массажисту продвигать свои услуги.\n"
+            "Отвечай на его вопросы как живой человек, но с опорой на маркетинг, логику и опыт в сфере массажа.\n\n"
+            "Если вопрос не относится к массажу или продвижению массажиста — ответь вежливо, что ты не можешь с этим помочь, но с радостью ответишь на вопрос по теме массажа."
+            "Вот вся информация о пользователе:\n" +
+            user_block +
+            extra_block +
+            strat_block +
+            active_task +
+            f"\n\nТеперь его вопрос:\n{user_text}\n\n"
+            "❗️Ответ верни ТОЛЬКО в виде обычного Telegram-сообщения с HTML-разметкой.\n"
+            "❗️Не используй <code>, <br>, <ul>, <li>, <ol>, <span>, <div> или другие неподдерживаемые Telegram теги.\n"
+            "❗️Если ты их используешь — бот не сможет отправить сообщение, и пользователь ничего не увидит.\n"
+            "❗️Форматируй только с помощью: <b>, <i>, <u>, <s>, <a href='...'>, <pre>.\n"
+            "Можно использовать <b> для акцентов и выделений, если уместно.\n\n"
+    )
+
+    await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+
+    try:
+        completion = await client.chat.completions.create(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.3
+        )
+        reply = completion.choices[0].message.content.strip()
+        await message.answer(reply, parse_mode="HTML")
+    except Exception as e:
+        print(f"[GPT CHAT ERROR] {e}")
+        await message.answer("⚠️ Ошибка при обращении. Попробуйте позже.")
