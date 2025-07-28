@@ -394,8 +394,7 @@ async def strategy_done(call: types.CallbackQuery, session_maker: sessionmaker):
     update_user_strategy(call.message.chat.id, strat['day_number'], history=strat['history'])
 
     await call.bot.send_chat_action(call.message.chat.id, "typing")
-    await asyncio.sleep(2)
-
+    await call.message.edit_reply_markup(reply_markup=None)
     await call.message.answer("✅ Отлично! Жду вас завтра для следующего шага.")
 
 
@@ -435,9 +434,7 @@ async def strategy_fail(call: types.CallbackQuery, session_maker: sessionmaker):
         plan=strat['plan'],
         history=strat['history']
     )
-
-    await asyncio.sleep(2)
-
+    await call.message.edit_reply_markup(reply_markup=None)
     await call.message.answer(
         "Я учёл твой ответ. На завтра подготовлю более лёгкое задание!"
     )
