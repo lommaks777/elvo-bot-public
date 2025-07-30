@@ -50,7 +50,7 @@ async def bot_start(logger: logging.Logger) -> None:
     scheduler.add_job(
         apsched.send_message_cron,
         trigger='cron',
-        minute=int(os.getenv("AUTO_MESSAGE_HOUR")),
+        minute='*',
         start_date=datetime.now(),
         max_instances=1,
         kwargs={'bot': bot, 'session_maker': session_maker}
