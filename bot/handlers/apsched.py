@@ -33,8 +33,12 @@ async def send_message_cron(bot: Bot, session_maker: sessionmaker):
             types.InlineKeyboardButton(text="🤔 Хочу подсказку", callback_data="strategy_hint")
         )
 
-        await bot.send_message(
-            user.chat_id,
-            f"День {day+1} из 30:\n\n{step}",
-            reply_markup=markup.as_markup()
-        )
+        try:
+            await bot.send_message(
+                user.chat_id,
+                f"День {day+1} из 30:\n\n{step}",
+                reply_markup=markup.as_markup()
+            )
+        except Exception as e:
+            print(e)
+            continue
