@@ -3,7 +3,6 @@ import logging
 import os
 import pathlib
 
-from datetime import datetime
 
 from aiogram import Dispatcher, Bot
 from aiogram.types import BotCommand

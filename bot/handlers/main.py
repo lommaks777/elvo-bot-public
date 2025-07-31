@@ -350,7 +350,7 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
             "- Задай понятный вопрос\n"
             "- Дай 3–6 примеров, подходящих именно этому пользователю, в виде <b>1.</b> ...\n"
             "- В конце — уточни, какой вариант ближе, или предложи ввести свой\n"
-            "- После каждого шага выводи подтверждённый блок стратегии и говори «Переходим дальше...»\n\n"
+            "- После каждого шага выводи подтверждённый блок стратегии(только по предыдущим шагам, если это первый вопрос, то упусти этот блок) и говори «Переходим дальше...»\n\n"
 
             "⚠️ Обязательные ограничения:\n"
             "- Не предлагай Instagram, если пользователь указал, что не хочет соцсети\n"
@@ -579,7 +579,6 @@ async def generate_and_send_plan(message, state: FSMContext):
 
     save_user_strategy(message.chat.id, plan)
 
-    # Превью
     preview_lines = plan[:7]
     preview_text = "\n".join(preview_lines)
     if len(plan) > 7:
@@ -610,19 +609,23 @@ async def handle_strategy_answer(message: types.Message, state: FSMContext, sess
     answers = data.get("strategy_answers", {})
     current_block = STRATEGY_STEPS[step]
     current_question = data.get("current_question", "")
+    options = data.get("current_options", [])
+    options_text = "\n".join([f"{i + 1}. {opt}" for i, opt in enumerate(options)]) if options else ""
 
     prompt = (
         "Ты — Telegram-ассистент по продвижению массажиста. "
-        "Твоя задача — проанализировать ответ пользователя на текущий стратегический вопрос и выдать один из двух вариантов:\n\n"
-        "📌 Контекст:\n"
-        f"Вопрос: {current_question}\n"
+        "Проанализируй ответ пользователя на текущий стратегический вопрос и верни один из вариантов:\n\n"
+        f"📌 Вопрос: {current_question}\n"
+        f"Варианты:\n{options_text}\n"
         f"Ответ пользователя: {user_answer}\n\n"
-        "🔎 Правила оценки:\n"
-        "1. Если ответ адекватный, конкретный, даже если он в форме вопроса — напиши:\n"
-        "VALID: (короткий, дружелюбный фидбэк в стиле мессенджера, без приветствия и без вопросов. Заверши фразой <i>Переходим дальше…</i>)\n\n"
-        "2. Если ответ не по теме — напиши:\n"
-        "INVALID: (вежливое уточнение в стиле живого общения, с примерами и переформулировкой вопроса)\n\n"
-        "⚠️ Если пользователь задал встречный вопрос (например, «А что бы ты посоветовал?»), обязательно ответь на него содержательно, как в обычной переписке, и верни INVALID."
+        "🔎 Формат ответа:\n"
+        "• Если пользователь ввёл цифру (например, «2»), подставь текст варианта и верни JSON ровно такого вида:\n"
+        '{\"DIGITAL\": \"Текст ответа\", \"VALID\": \"Короткий, позитивный фидбек по выбору <i>Переходим дальше…</i>\"}\n\n'
+        "• Если ответ адекватный текстом — верни строку:\n"
+        "VALID: Короткий, позитивный фидбек по выбору <i>Переходим дальше…</i>\n\n"
+        "• Если ответ не по теме — верни строку:\n"
+        "INVALID: (кратко, по-дружески поясни, что непонятно, и переформулируй вопрос)\n\n"
+        "⚠️ Только текст или JSON, никаких Markdown или комментариев. Используй HTML-теги Telegram: <b>, <i>, <u>, <s>, <a href='...'>, <pre>."
     )
 
     await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
@@ -630,22 +633,34 @@ async def handle_strategy_answer(message: types.Message, state: FSMContext, sess
     completion = await client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": prompt}],
-        temperature=0.5
+        temperature=0.4
     )
 
     text = completion.choices[0].message.content.strip()
 
+    # === INVALID ===
     if text.startswith("INVALID:"):
-        feedback = text.replace("INVALID:", "").strip()
-        examples = data.get("current_options", [])
-        example_block = "\n".join([f"• {x}" for x in examples]) if examples else ""
-        await message.answer(feedback)
+        feedback = text.removeprefix("INVALID:").strip()
+        example_block = "\n".join([f"• {x}" for x in options]) if options else ""
+        await message.answer(feedback, parse_mode="HTML")
         await asyncio.sleep(1)
-        await message.answer(f"Давай еще раз:\n{current_question}\n\n{example_block}", parse_mode="HTML")
+        await message.answer(f"Давай ещё раз:\n{current_question}\n\n{example_block}", parse_mode="HTML")
         return
 
-    feedback = text.replace("VALID:", "").strip()
-    answers[current_block] = user_answer
+    if text.startswith("{") and "DIGITAL" in text and "VALID" in text:
+        import json
+        try:
+            parsed = json.loads(text)
+            confirmed = parsed["DIGITAL"].strip()
+            feedback = parsed["VALID"].strip()
+        except Exception:
+            await message.answer("⚠️ Ошибка разбора ответа. Попробуй ещё раз.")
+            return
+    else:
+        confirmed = user_answer
+        feedback = text.replace("VALID:", "").strip()
+
+    answers[current_block] = confirmed
     await state.update_data(strategy_answers=answers)
     await state.update_data(strategy_step=step + 1)
 
