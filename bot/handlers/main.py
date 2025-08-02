@@ -299,7 +299,11 @@ async def is_easy_to_communicate_with_people(call: types.CallbackQuery, state: F
     easy_to_communicate_with_people = call.data[36:]
     await state.update_data(is_easy_to_communicate_with_people=easy_to_communicate_with_people)
 
-    await call.message.delete()
+    await call.message.edit_text(
+        await _("MSG_IS_EASY_TO_COMMUNICATE_WITH_PEOPLE", call.message.chat.id, session_maker) + "\n" +
+        await _(easy_to_communicate_with_people, call.message.chat.id, session_maker),
+    )
+
     await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
     await asyncio.sleep(1)
 
@@ -638,7 +642,7 @@ async def generate_and_send_plan(message, state: FSMContext):
     markup.row(types.InlineKeyboardButton(text="🤔 Хочу подсказку", callback_data="strategy_hint"))
 
     await message.answer(
-        f"📌 Задание на сегодня:\n\n{first_day_task}",
+        f"📌 Задание на сегодня:\n\n{first_day_task}\n\nНапиши что у тебя получилось и я тебе помогу улучшить",
         reply_markup=markup.as_markup()
     )
 
