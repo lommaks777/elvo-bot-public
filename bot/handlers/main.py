@@ -296,7 +296,7 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
 
 @router.callback_query(F.data.startswith("is_easy_to_communicate_with_people_"), CreateUserFSM.is_easy_to_communicate_with_people)
 async def is_easy_to_communicate_with_people(call: types.CallbackQuery, state: FSMContext, session_maker: sessionmaker) -> None:
-    easy_to_communicate_with_people = call.data[36:]
+    easy_to_communicate_with_people = call.data[35:]
     await state.update_data(is_easy_to_communicate_with_people=easy_to_communicate_with_people)
 
     await call.message.edit_text(
