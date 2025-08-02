@@ -265,7 +265,7 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     await state.update_data(using_social=using_social)
     await state.set_state(CreateUserFSM.is_easy_to_communicate_with_people)
     await call.message.edit_text(
-        await _("MSG_QUESTION_SNW", call.message.chat.id, session_maker) + "\n" +
+        await _("MSG_IS_EASY_TO_COMMUNICATE_WITH_PEOPLE", call.message.chat.id, session_maker) + "\n" +
         await _(using_social, call.message.chat.id, session_maker),
     )
 
