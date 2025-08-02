@@ -44,6 +44,7 @@ class UserPatch(BaseModel):
     massage_technique: str
     using_social: str
     row_sheet: str
+    is_easy_to_communicate_with_people: str
     lang: str
     number_of_days: int
     trial: int
