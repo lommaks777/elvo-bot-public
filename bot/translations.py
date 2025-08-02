@@ -43,7 +43,7 @@ translations = {
         'REGULARLY': "Есть постоянные клиенты",
         'NO_REGULARLY': "Есть, но нерегулярно",
         'MSG_QUESTION_TECHNIQUE': "Какую технику массажа ты практикуешь чаще всего?",
-        'MSG_IS_EASY_TO_COMMUNICATE_WITH_PEOPLE': "Какую технику массажа ты практикуешь чаще всего?",
+        'MSG_IS_EASY_TO_COMMUNICATE_WITH_PEOPLE': "На сколько легко ты взаимодействуешь с незнакомыми людьми?",
         'EASY': "Легко",
         'NORMAL': "Если нужно делаю",
         'HARD': "Сильно стесняюсь",
