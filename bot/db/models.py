@@ -28,6 +28,7 @@ class UsersOrm(BaseModel):
     were_clients: Mapped[str] = mapped_column(String(128), unique=False, nullable=True)
     massage_technique: Mapped[str] = mapped_column(String(128), unique=False, nullable=True)
     using_social: Mapped[str] = mapped_column(String(128), unique=False, nullable=True)
+    is_easy_to_communicate_with_people: Mapped[str] = mapped_column(String(128), unique=False, nullable=True)
     lang: Mapped[str] = mapped_column(String(32), unique=False, default='ru')
     row_sheet: Mapped[str] = mapped_column(String(32), unique=False, nullable=True)
     number_of_days: Mapped[int] = mapped_column(unique=False, default=0)
