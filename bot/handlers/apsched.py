@@ -36,7 +36,7 @@ async def send_message_cron(bot: Bot, session_maker: sessionmaker):
         try:
             await bot.send_message(
                 user.chat_id,
-                f"День {day+1} из 30:\n\n{step}",
+                f"День {day+1} из 30:\n\n{step}\n\nНапиши что у тебя получилось и я тебе помогу улучшить",
                 reply_markup=markup.as_markup()
             )
         except Exception as e:

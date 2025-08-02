@@ -12,6 +12,7 @@ class UserAddSheet(BaseModel):
     were_clients: str
     massage_technique: str
     using_social: str
+    is_easy_to_communicate_with_people: str
 
 
 class UserAddDB(UserAddSheet):

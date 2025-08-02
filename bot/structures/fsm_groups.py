@@ -15,3 +15,4 @@ class CreateUserFSM(StatesGroup):
     asking_extra = State()
     strategy_question = State()
     strategy_answers = State()
+    is_easy_to_communicate_with_people = State()

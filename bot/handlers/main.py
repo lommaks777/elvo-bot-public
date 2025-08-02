@@ -173,6 +173,12 @@ async def where_practicing_user(call: types.CallbackQuery, state: FSMContext, se
             callback_data="were_clients_NO_REGULARLY"
         )
     )
+    were_clients_markup.row(
+        types.InlineKeyboardButton(
+            text=await _("REGULARLY", call.message.chat.id, session_maker),
+            callback_data="were_clients_REGULARLY"
+        )
+    )
     await call.message.answer(
         await _("MSG_QUESTION_CLIENTS", call.message.chat.id, session_maker),
         reply_markup=were_clients_markup.as_markup()
@@ -257,6 +263,41 @@ async def massage_technique_user(call: types.CallbackQuery, state: FSMContext, s
 async def using_social_user(call: types.CallbackQuery, state: FSMContext, session_maker: sessionmaker):
     using_social = call.data[13:]
     await state.update_data(using_social=using_social)
+    await state.set_state(CreateUserFSM.is_easy_to_communicate_with_people)
+    await call.message.edit_text(
+        await _("MSG_QUESTION_SNW", call.message.chat.id, session_maker) + "\n" +
+        await _(using_social, call.message.chat.id, session_maker),
+    )
+
+    using_people_communicate_markup = InlineKeyboardBuilder()
+    using_people_communicate_markup.row(
+        types.InlineKeyboardButton(
+            text=await _("EASY", call.message.chat.id, session_maker),
+            callback_data="is_easy_to_communicate_with_people_EASY"
+        )
+    )
+    using_people_communicate_markup.row(
+        types.InlineKeyboardButton(
+            text=await _("NORMAL", call.message.chat.id, session_maker),
+            callback_data="is_easy_to_communicate_with_people_NORMAL"
+        )
+    )
+    using_people_communicate_markup.row(
+        types.InlineKeyboardButton(
+            text=await _("HARD", call.message.chat.id, session_maker),
+            callback_data="is_easy_to_communicate_with_people_HARD"
+        )
+    )
+    await call.message.answer(
+        await _("MSG_IS_EASY_TO_COMMUNICATE_WITH_PEOPLE", call.message.chat.id, session_maker),
+        reply_markup=using_people_communicate_markup.as_markup()
+    )
+
+
+@router.callback_query(F.data.startswith("is_easy_to_communicate_with_people_"), CreateUserFSM.is_easy_to_communicate_with_people)
+async def is_easy_to_communicate_with_people(call: types.CallbackQuery, state: FSMContext, session_maker: sessionmaker) -> None:
+    easy_to_communicate_with_people = call.data[36:]
+    await state.update_data(is_easy_to_communicate_with_people=easy_to_communicate_with_people)
 
     await call.message.delete()
     await call.bot.send_chat_action(call.message.chat.id, ChatAction.TYPING)
@@ -271,7 +312,8 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         await _(data.get("where_practicing"), call.message.chat.id, session_maker),
         await _(data.get("were_clients"), call.message.chat.id, session_maker),
         await _(data.get("massage_technique"), call.message.chat.id, session_maker),
-        await _(using_social, call.message.chat.id, session_maker)
+        await _(data.get("using_social"), call.message.chat.id, session_maker),
+        await _(easy_to_communicate_with_people, call.message.chat.id, session_maker)
     ]
     row = await add_new_user(results)
     new_user = UserAddDB(
@@ -283,6 +325,7 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
         were_clients=results[5],
         massage_technique=results[6],
         using_social=results[7],
+        is_easy_to_communicate_with_people=results[8],
         row_sheet=row
     )
     await create_user(new_user, session_maker)
@@ -296,7 +339,6 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     await state.update_data(strategy_step=0, strategy_answers={})
     await state.set_state(CreateUserFSM.strategy_question)
     await ask_next_strategy_question(call.message, state, session_maker)
-
 
 STRATEGY_STEPS = [
     "Боль клиента",
@@ -328,6 +370,7 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
             f"- Пол: {data.get('gender')}\n"
             f"- Город: {data.get('city')}\n"
             f"- Техника массажа: {data.get('massage_technique')}\n"
+            f"- На сколько легко взаимодействует с незнакомыми людьми?: {data.get('is_easy_to_communicate_with_people')}\n"
             f"- Где принимает клиентов: {data.get('where_practicing')}\n"
             f"- Цифровые навыки: {data.get('using_social')}\n"
             f"- Хочет ли развивать соцсети: {data.get('using_social')} "
@@ -340,9 +383,9 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
             "Твоя задача — по шагам построить с пользователем стратегию продвижения по 5 пунктам:\n"
             "1. Боль клиента (с чем он помогает)\n"
             "2. Целевая аудитория\n"
-            "3. Канал трафика\n"
-            "4. Конвертер (как заявку на массаж превращать в приход на массаж)\n"
-            "5. Уникальное торговое предложение продукта массажиста (УТП в 1 фразе. Используй техники массажа в названии)\n\n"
+            "3. 5 самых эффективных источников трафика, через которые массажист может привлекать клиентов в своём городе. Учитывай его навыки, специфику аудитории и локальность. Не расписывай стратегию — только перечисли каналы с кратким пояснением, почему именно они\n"
+            "4. 5 вариантов эффективных продающих предложений (лид-магнитов/конвертеров), чтобы превращать заявки в реальную запись на массаж\n"
+            "5. Уникальное торговое предложение продукта массажиста (УТП в 1 фразе. Используй техники массажа в названии, не используй рекламизмы)\n\n"
 
             "📌 Правила и стиль:\n"
             "- Не пиши приветствия, можно обращаться по имени\n"
@@ -354,7 +397,6 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
 
             "⚠️ Обязательные ограничения:\n"
             "- Не предлагай Instagram, если пользователь указал, что не хочет соцсети\n"
-            "- Не предлагай IT-аудиторию, если город маленький\n"
             "- Не предлагай ТЦ, если приём ведётся на дому\n"
             "- Если техника — массаж лица, не предлагай боли спины — ориентируйся на стресс, тревожность, внешность\n"
             "- Не используй слова типа 'в будущем', 'завтра', 'можно потом' — только действия в настоящем\n\n"
