@@ -294,8 +294,10 @@ async def using_social_user(call: types.CallbackQuery, state: FSMContext, sessio
     )
 
 
-@router.callback_query(F.data.startswith("is_easy_to_communicate_with_people_"), CreateUserFSM.is_easy_to_communicate_with_people)
-async def is_easy_to_communicate_with_people(call: types.CallbackQuery, state: FSMContext, session_maker: sessionmaker) -> None:
+@router.callback_query(F.data.startswith("is_easy_to_communicate_with_people_"),
+                       CreateUserFSM.is_easy_to_communicate_with_people)
+async def is_easy_to_communicate_with_people(call: types.CallbackQuery, state: FSMContext,
+                                             session_maker: sessionmaker) -> None:
     easy_to_communicate_with_people = call.data[35:]
     await state.update_data(is_easy_to_communicate_with_people=easy_to_communicate_with_people)
 
@@ -344,6 +346,7 @@ async def is_easy_to_communicate_with_people(call: types.CallbackQuery, state: F
     await state.set_state(CreateUserFSM.strategy_question)
     await ask_next_strategy_question(call.message, state, session_maker)
 
+
 STRATEGY_STEPS = [
     "Боль клиента",
     "Целевая аудитория",
@@ -374,10 +377,9 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
             f"- Пол: {data.get('gender')}\n"
             f"- Город: {data.get('city')}\n"
             f"- Техника массажа: {data.get('massage_technique')}\n"
-            f"- На сколько легко взаимодействует с незнакомыми людьми?: {data.get('is_easy_to_communicate_with_people')}\n"
             f"- Где принимает клиентов: {data.get('where_practicing')}\n"
             f"- Цифровые навыки: {data.get('using_social')}\n"
-            f"- Хочет ли развивать соцсети: {data.get('using_social')} "
+            f"- Хочет ли развивать соцсети: {data.get('using_social')}\n"
             f"(если написано 'Лучше без них', не предлагай в стратегии соцсети вообще)\n"
             f"- Есть ли клиенты: {data.get('were_clients')}\n\n"
             "Он уже ответил на такие пункты стратегии:\n" +
@@ -387,10 +389,14 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
             "Твоя задача — по шагам построить с пользователем стратегию продвижения по 5 пунктам:\n"
             "1. Боль клиента (с чем он помогает)\n"
             "2. Целевая аудитория\n"
-            "3. 5 самых эффективных источников трафика, через которые массажист может привлекать клиентов в своём городе. Учитывай его навыки, специфику аудитории и локальность. Не расписывай стратегию — только перечисли каналы с кратким пояснением, почему именно они\n"
+            "3. Разработай 3 варианта сильного продающего предложения, которые будут привлекать заданную целевую аудиторию и их боль. Учти анкету массажиста при составлении"
+
+            "Требования к предложениям:"
+            "– Сделать упор на доверие, безопасность и результат"
+            "– Легко передаются через мессенджеры клиентками"
+            "– Подойдут для начала диалога с новым клиентом\n"
             "4. 5 вариантов эффективных продающих предложений (лид-магнитов/конвертеров), чтобы превращать заявки в реальную запись на массаж\n"
             "5. Уникальное торговое предложение продукта массажиста (УТП в 1 фразе. Используй техники массажа в названии, не используй рекламизмы)\n\n"
-
             "📌 Правила и стиль:\n"
             "- Не пиши приветствия, можно обращаться по имени\n"
             "- Объясни, зачем нужен текущий шаг\n"
@@ -398,18 +404,15 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
             "- Дай 3–6 примеров, подходящих именно этому пользователю, в виде <b>1.</b> ...\n"
             "- В конце — уточни, какой вариант ближе, или предложи ввести свой\n"
             "- После каждого шага выводи подтверждённый блок стратегии(только по предыдущим шагам, если это первый вопрос, то упусти этот блок) и говори «Переходим дальше...»\n\n"
-
             "⚠️ Обязательные ограничения:\n"
             "- Не предлагай Instagram, если пользователь указал, что не хочет соцсети\n"
             "- Не предлагай ТЦ, если приём ведётся на дому\n"
             "- Если техника — массаж лица, не предлагай боли спины — ориентируйся на стресс, тревожность, внешность\n"
             "- Не используй слова типа 'в будущем', 'завтра', 'можно потом' — только действия в настоящем\n\n"
-
             "💬 Ответ верни как Telegram-сообщение в HTML-формате. Используй только теги:\n"
             "<b>, <i>, <u>, <s>, <a href='...'>, <pre>\n"
             "Не используй <code>, <br>, <li>, <ul>, <ol>, <span>, <div> и любые другие неподдерживаемые Telegram теги.\n"
             "Форматируй логично, <b> — для акцентов.\n\n"
-
             "Начни с пояснения шага, затем вопрос и примеры."
     )
 
@@ -427,9 +430,9 @@ async def ask_next_strategy_question(message: types.Message, state: FSMContext, 
     await asyncio.sleep(1)
     await message.answer(text, parse_mode="HTML")
 
+
 @router.callback_query(F.data == "strategy_done")
 async def strategy_done(call: types.CallbackQuery, session_maker: sessionmaker):
-
     strat = get_user_strategy(call.message.chat.id)
     if not strat:
         await call.answer("План не найден.")
@@ -645,6 +648,7 @@ async def generate_and_send_plan(message, state: FSMContext):
         f"📌 Задание на сегодня:\n\n{first_day_task}\n\nНапиши что у тебя получилось и я тебе помогу улучшить",
         reply_markup=markup.as_markup()
     )
+
 
 @router.message(CreateUserFSM.strategy_question)
 async def handle_strategy_answer(message: types.Message, state: FSMContext, session_maker: sessionmaker):
